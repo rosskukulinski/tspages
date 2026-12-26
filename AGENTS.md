@@ -1,6 +1,6 @@
 # Working on tspages
 
-Notes for agents (and people) changing this repo. The README covers what the
+Notes for agents (and people) changing this repo. The README and `docs/` cover what the
 project is and how it's used. The release and CI automation is borrowed from
 [tailworks](https://github.com/rosskukulinski/tailworks), trimmed to fit one
 Go binary.
@@ -35,9 +35,17 @@ change what tspages builds against.
 - `internal/store`: on-disk deployments. Site trees are immutable once
   written; going live is only the `current` symlink swap.
 - `internal/server`: tsnet nodes, the control API, auth and static serving.
+- `internal/tsapi`: the Tailscale API call that deletes a removed site's
+  device.
 - `internal/audit`: `<data>/audit.jsonl`, one line per successful deploy,
   rollback or delete. Append-only, never pruned.
 - `cmd/tspages`: the CLI. `action.yml` + `scripts/action.sh`: the Action.
+- `docs/content`: the user documentation, one markdown file per topic. The
+  README is a pitch plus an index of these pages. When you change behaviour,
+  update the page that documents it in the same PR. Link between pages with
+  relative `.md` links (they work on GitHub and on the site); `make docs`
+  fails on a link to a missing page. tspages serves its own docs: `make
+  docs-deploy` publishes them.
 - `scripts/install.sh` (the `curl | sh` installer, attached to each
   release) and `scripts/brew-formula.sh` (the Homebrew formula,
   pushed to `rosskukulinski/homebrew-tap` on publish).

@@ -88,6 +88,9 @@ deploy)
   [[ -f $INPUT_PATH/index.html ]] || die "'$INPUT_PATH/index.html' not found; path must be the built site root"
 
   echo "Deploying $INPUT_PATH to $site via $server"
+  # A server that refuses the deploy stops reading, which kills tar with
+  # SIGPIPE. Don't let that end the script before the reason is printed.
+  rc=0
   code="$(tar -C "$INPUT_PATH" --exclude=.git -czf - . |
     curl -sS -o "$resp" -w '%{http_code}' -X POST -T - \
       -H 'Content-Type: application/gzip' \
@@ -95,8 +98,9 @@ deploy)
       -H "X-Tspages-Commit: $commit" \
       -H "X-Tspages-Ref: $ref" \
       -H "X-Tspages-Run-Url: $run_url" \
-      "$server/api/sites/$site/deploy")"
+      "$server/api/sites/$site/deploy")" || rc=$?
   [[ $code == 2* ]] || die "deploy failed (HTTP $code): $(api_error)"
+  [[ $rc == 0 ]] || die "packing or uploading $INPUT_PATH failed (exit $rc)"
 
   url="$(jq -r '.url // empty' "$resp")"
   deployment="$(jq -r '.deployment' "$resp")"
