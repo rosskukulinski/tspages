@@ -44,8 +44,9 @@ change what tspages builds against.
   README is a pitch plus an index of these pages. When you change behaviour,
   update the page that documents it in the same PR. Link between pages with
   relative `.md` links (they work on GitHub and on the site); `make docs`
-  fails on a link to a missing page. tspages serves its own docs: `make
-  docs-deploy` publishes them.
+  fails on a link to a missing page. tspages serves its own docs:
+  `.github/workflows/docs.yml` publishes them on every push to `main` that
+  touches `docs/`, and `make docs-deploy` does it by hand.
 - `scripts/install.sh` (the `curl | sh` installer, attached to each
   release) and `scripts/brew-formula.sh` (the Homebrew formula,
   pushed to `rosskukulinski/homebrew-tap` on publish).
