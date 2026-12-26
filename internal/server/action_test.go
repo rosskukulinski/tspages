@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -83,12 +84,12 @@ func TestActionScript(t *testing.T) {
 	event := filepath.Join(t.TempDir(), "event.json")
 	os.WriteFile(event, []byte(`{"pull_request":{"number":42,"head":{"sha":"abcdef1234567890","ref":"feature/x"}}}`), 0o644)
 
-	exec1 := func(eventName, command, siteInput string) (map[string]string, []byte, error) {
+	exec1 := func(eventName, command, siteInput, path string) (map[string]string, []byte, error) {
 		dir := t.TempDir()
 		out, summary := filepath.Join(dir, "out"), filepath.Join(dir, "summary")
 		cmd := exec.Command("bash", script)
 		cmd.Env = append(os.Environ(),
-			"INPUT_SERVER="+ts.URL, "INPUT_PATH="+site, "INPUT_SITE="+siteInput, "INPUT_PREVIEW=auto", "INPUT_COMMAND="+command,
+			"INPUT_SERVER="+ts.URL, "INPUT_PATH="+path, "INPUT_SITE="+siteInput, "INPUT_PREVIEW=auto", "INPUT_COMMAND="+command,
 			"GITHUB_REPOSITORY=octo/My_Docs.site", "GITHUB_SERVER_URL=https://github.com",
 			"GITHUB_SHA=1111111111111111", "GITHUB_REF=refs/heads/main", "GITHUB_RUN_ID=99",
 			"GITHUB_EVENT_NAME="+eventName, "GITHUB_EVENT_PATH="+event,
@@ -106,7 +107,7 @@ func TestActionScript(t *testing.T) {
 	}
 	run := func(eventName, command string) map[string]string {
 		t.Helper()
-		kv, out, err := exec1(eventName, command, "")
+		kv, out, err := exec1(eventName, command, "", site)
 		if err != nil {
 			t.Fatalf("action.sh %s/%s: %v\n%s", eventName, command, err, out)
 		}
@@ -114,10 +115,17 @@ func TestActionScript(t *testing.T) {
 	}
 
 	// A site managed by sites.yaml: deploy and delete fail with the reason.
-	for _, command := range []string{"deploy", "delete"} {
-		_, out, err := exec1("push", command, "managed")
-		if err == nil || !strings.Contains(string(out), "HTTP 409") || !strings.Contains(string(out), "managed by sites.yaml (repo octo/site, branch gh-pages)") {
-			t.Fatalf("action.sh %s of a managed site: err=%v\n%s", command, err, out)
+	// The server refuses before reading the upload, so with a site too big for
+	// the pipe and socket buffers tar dies of SIGPIPE; the reason must still show.
+	big := t.TempDir()
+	os.WriteFile(filepath.Join(big, "index.html"), []byte("hi"), 0o644)
+	data := make([]byte, 2<<20) // random, so gzip can't shrink it
+	rand.Read(data)
+	os.WriteFile(filepath.Join(big, "data.bin"), data, 0o644)
+	for _, tc := range []struct{ command, path string }{{"deploy", site}, {"deploy", big}, {"delete", site}} {
+		_, out, err := exec1("push", tc.command, "managed", tc.path)
+		if err == nil || !strings.Contains(string(out), tc.command+" failed (HTTP 409): ") || !strings.Contains(string(out), "managed by sites.yaml (repo octo/site, branch gh-pages)") {
+			t.Fatalf("action.sh %s of a managed site from %s: err=%v\n%s", tc.command, tc.path, err, out)
 		}
 	}
 
@@ -168,5 +176,17 @@ func TestActionScript(t *testing.T) {
 	run("pull_request", "delete")
 	if sites, _ = st.Sites(); len(sites) != 1 {
 		t.Fatalf("sites after second delete: %v", sites)
+	}
+
+	// tar can't read a file: the action fails even though the server accepted
+	// what did arrive. Root reads everything, so it can't exercise this.
+	if os.Getuid() != 0 {
+		partial := t.TempDir()
+		os.WriteFile(filepath.Join(partial, "index.html"), []byte("hi"), 0o644)
+		os.WriteFile(filepath.Join(partial, "secret.txt"), []byte("x"), 0o000)
+		_, out, err := exec1("push", "deploy", "partial", partial)
+		if err == nil || !strings.Contains(string(out), "packing or uploading "+partial+" failed") {
+			t.Fatalf("action.sh deploy with an unreadable file: err=%v\n%s", err, out)
+		}
 	}
 }
