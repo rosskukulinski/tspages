@@ -379,7 +379,9 @@ func (s *Server) ensureSite(name string) (*node, error) {
 		<-p.done
 		return p.n, p.err
 	}
-	if s.closed {
+	// Shutdown begins when s.ctx is cancelled; Run sets closed a moment
+	// later, so a caller that wakes before Run must be refused here too.
+	if s.closed || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		return nil, errShuttingDown
 	}
