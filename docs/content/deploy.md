@@ -28,5 +28,19 @@ extracted, one deployment may hold at most `-max-files` entries, files plus
 directories (default 100,000), and 1 GiB of file contents. A deploy past
 either limit is rejected and nothing goes live.
 
+Two limits protect the whole server, whoever deploys (branch sync included):
+
+- **`-max-sites`** (default 100, `0` for no limit) caps how many sites exist.
+  Every site is a tailnet device and a Tailscale client in the server's
+  memory, so a glob grant could otherwise use up both. A deploy that would
+  create one more site is refused with `409 Conflict`. Existing sites can
+  always be deployed, even when there are already more than the limit. Delete
+  sites you no longer need, such as previews whose cleanup job never ran, or
+  raise the limit.
+- **At most 4 deploys run at once.** Further ones wait for their turn before
+  the server reads the upload (or, for branch sync, downloads it). The CLI
+  gives up after 10 minutes, waiting included. The GitHub Action has no
+  limit of its own: it waits until the step's or job's `timeout-minutes`.
+
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.
