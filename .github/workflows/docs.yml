@@ -1,0 +1,56 @@
+# docs: publish the docs site (docs/content) to the maintainer's tspages
+# server on every push to main that touches it. tspages serves its own docs.
+#
+# Everything tailnet-specific lives on the "docs" environment, which only
+# main may deploy to, so a PR run never sees these secrets:
+#   DOCS_TSPAGES_SERVER      control plane URL
+#   DOCS_TS_OAUTH_CLIENT_ID  OAuth client (scope auth_keys, tag:ci-tspages)
+#   DOCS_TS_OAUTH_SECRET
+# The tailnet policy grants tag:ci-tspages HTTPS to tag:pages and deploy on
+# the "tspages" site only.
+#
+# Actions are pinned by SHA with a "# vX.Y.Z" comment; Dependabot bumps both.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Deploys queue rather than cancel, so the last push to main is what's live.
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: docs
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: make docs
+      # The action from this commit (main), and the job's last step, so
+      # nothing else runs once the runner is on the tailnet.
+      - id: pages
+        uses: ./
+        with:
+          server: ${{ secrets.DOCS_TSPAGES_SERVER }}
+          path: docs/public
+          site: tspages
+          preview: "false"
+          oauth-client-id: ${{ secrets.DOCS_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.DOCS_TS_OAUTH_SECRET }}
+          tags: tag:ci-tspages

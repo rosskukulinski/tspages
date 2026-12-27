@@ -44,7 +44,8 @@ tailnet identity (no tokens), and a GitHub Action gives every PR a preview.
 
 The docs live in [`docs/content/`](docs/content/) and read fine on GitHub.
 `make docs` builds them into a site with Hugo, and tspages serves its own
-docs: `make docs-deploy` publishes them to a tspages server.
+docs: each push to `main` publishes them to a tspages server
+(`make docs-deploy` does it by hand).
 
 | Page | |
 |---|---|
