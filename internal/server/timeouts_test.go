@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -155,13 +156,48 @@ func TestAuthorizedDeployOutlastsRequestDeadline(t *testing.T) {
 	}
 }
 
-// startUpload starts a deploy of site docs over HTTP/1 or HTTP/2. The caller
-// sends the upload through the returned writer; the response arrives on the
-// channel.
-func startUpload(t *testing.T, s *Server, h2 bool) (io.Writer, <-chan string) {
+// tsnetListener's connections report a passed read deadline as tsnet's do:
+// with a net.Error that is not os.ErrDeadlineExceeded.
+type tsnetListener struct{ net.Listener }
+
+func (l tsnetListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return tsnetConn{c}, nil
+}
+
+type tsnetConn struct{ net.Conn }
+
+func (c tsnetConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = &net.OpError{Op: "read", Net: "tcp", Err: tsnetTimeout{}}
+	}
+	return n, err
+}
+
+type tsnetTimeout struct{}
+
+func (tsnetTimeout) Error() string   { return "i/o timeout" }
+func (tsnetTimeout) Timeout() bool   { return true }
+func (tsnetTimeout) Temporary() bool { return true }
+
+// uploadConns are the connections the upload tests run over, with the
+// protocol each one speaks. The real control plane is "tsnet".
+var uploadConns = map[string]string{"tsnet": "HTTP/1", "tcp": "HTTP/1", "h2": "HTTP/2"}
+
+// startUpload starts a deploy of site docs over one of uploadConns. The
+// caller sends the upload through the returned writer; the response arrives
+// on the channel.
+func startUpload(t *testing.T, s *Server, conn string) (io.WriteCloser, <-chan string) {
 	t.Helper()
 	ts := httptest.NewUnstartedServer(s.controlHandler())
-	ts.EnableHTTP2 = h2
+	ts.EnableHTTP2 = conn == "h2"
+	if conn == "tsnet" {
+		ts.Listener = tsnetListener{ts.Listener}
+	}
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	pr, pw := io.Pipe()
@@ -183,8 +219,8 @@ func startUpload(t *testing.T, s *Server, h2 bool) (io.Writer, <-chan string) {
 // An upload that stops sending fails after stallTimeout, long before
 // deployTimeout, and gives its slot to a deploy that is waiting.
 func TestStalledUploadFreesSlot(t *testing.T) {
-	for proto, h2 := range map[string]bool{"HTTP/1": false, "HTTP/2": true} {
-		t.Run(proto, func(t *testing.T) {
+	for conn, proto := range uploadConns {
+		t.Run(conn, func(t *testing.T) {
 			s, _ := newTimeoutServer(t, 10*time.Second, time.Minute)
 			s.stallTimeout = 300 * time.Millisecond
 			tarball := testTarball(t)
@@ -198,7 +234,7 @@ func TestStalledUploadFreesSlot(t *testing.T) {
 				defer release()
 			}
 
-			w, got := startUpload(t, s, h2)
+			w, got := startUpload(t, s, conn)
 			if _, err := w.Write(tarball[:len(tarball)/2]); err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +263,7 @@ func TestStalledUploadFreesSlot(t *testing.T) {
 
 // The stall timeout restarts as bytes arrive, but deployTimeout doesn't.
 func TestSlowUpload(t *testing.T) {
-	for proto, h2 := range map[string]bool{"HTTP/1": false, "HTTP/2": true} {
+	for conn, proto := range uploadConns {
 		for name, c := range map[string]struct {
 			deploy time.Duration
 			want   string
@@ -235,13 +271,16 @@ func TestSlowUpload(t *testing.T) {
 			"within the limit": {30 * time.Second, " 200 "},
 			"past the limit":   {600 * time.Millisecond, " 400 "},
 		} {
-			t.Run(proto+" "+name, func(t *testing.T) {
+			t.Run(conn+" "+name, func(t *testing.T) {
 				s, _ := newTimeoutServer(t, 10*time.Second, c.deploy)
 				s.stallTimeout = 500 * time.Millisecond
 				tarball := testTarball(t)
-				w, got := startUpload(t, s, h2)
+				w, got := startUpload(t, s, conn)
 				// About 1.2s in all, more than twice the stall timeout.
-				go io.Copy(w, &slowReader{p: tarball, chunk: len(tarball)/12 + 1, delay: 100 * time.Millisecond})
+				go func() {
+					io.Copy(w, &slowReader{p: tarball, chunk: len(tarball)/12 + 1, delay: 100 * time.Millisecond})
+					w.Close()
+				}()
 				select {
 				case resp := <-got:
 					if !strings.HasPrefix(resp, proto+c.want) {

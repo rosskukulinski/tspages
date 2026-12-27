@@ -728,8 +728,11 @@ func (u *uploadReader) Read(p []byte) (int, error) {
 		_ = u.rc.SetReadDeadline(stallEnd)
 	}
 	n, err := u.r.Read(p)
+	// Not errors.Is(err, os.ErrDeadlineExceeded): tsnet's connections return
+	// a timeout error of their own.
+	var ne net.Error
 	switch {
-	case errors.Is(err, os.ErrDeadlineExceeded):
+	case errors.As(err, &ne) && ne.Timeout():
 		// The passed deadline stays, so net/http doesn't wait for the rest
 		// of the body before it sends the response.
 		if stallEnd.Before(u.end) {
