@@ -4,7 +4,9 @@
 #
 #   lint    `make lint`: gofmt, go vet, staticcheck, govulncheck,
 #           shellcheck, check-secrets.
-#   test    `make test`: go test -race -count=1 ./...
+#   test    `make test`: go test -race -count=1 ./..., with coverage in the
+#           job summary and the `coverage` artifact. Coverage is only
+#           reported; no figure fails the job.
 #   docker  builds the image for both platforms (no push), so a Dockerfile
 #           break shows up on the PR, not on the tag.
 #   docs    `make docs`: builds the Hugo docs site; a link to a missing page
@@ -55,6 +57,19 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test
+      - name: report coverage
+        run: |
+          go tool cover -func=coverage.out >coverage.txt
+          cat coverage.txt
+          { echo "### Test coverage"; echo; sh scripts/coverage-summary.sh coverage.out; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            coverage.out
+            coverage.txt
+          if-no-files-found: error
+          retention-days: 30
 
   docker:
     runs-on: ubuntu-24.04

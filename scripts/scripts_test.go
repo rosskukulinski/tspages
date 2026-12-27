@@ -156,3 +156,35 @@ func TestBrewFormula(t *testing.T) {
 		t.Fatalf("pre-release accepted:\n%s", out)
 	}
 }
+
+func TestCoverageSummary(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "coverage.out")
+	const mod = "github.com/rosskukulinski/tspages/"
+	os.WriteFile(profile, []byte("mode: atomic\n"+
+		mod+"internal/store/store.go:10.2,12.3 3 7\n"+
+		mod+"internal/store/manifest.go:4.2,5.3 1 0\n"+
+		mod+"internal/client/client.go:1.2,9.3 4 0\n"+
+		mod+"cmd/tspages/main.go:1.2,3.3 1 1\n"), 0o644)
+
+	out, err := exec.Command("sh", "coverage-summary.sh", profile).CombinedOutput()
+	if err != nil {
+		t.Fatalf("coverage-summary.sh: %v\n%s", err, out)
+	}
+	// Weighted by statements, not by block or by package. A package at 0%
+	// is listed, and doesn't fail the script.
+	want := "| Package | Coverage | Statements |\n" +
+		"|---|---:|---:|\n" +
+		"| **Total** | **44.4%** | 4/9 |\n" +
+		"| `cmd/tspages` | 100.0% | 1/1 |\n" +
+		"| `internal/client` | 0.0% | 0/4 |\n" +
+		"| `internal/store` | 75.0% | 3/4 |\n"
+	if string(out) != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+
+	// A profile with no data means collection broke; don't report nothing.
+	os.WriteFile(profile, []byte("mode: atomic\n"), 0o644)
+	if out, err := exec.Command("sh", "coverage-summary.sh", profile).CombinedOutput(); err == nil {
+		t.Errorf("empty profile accepted:\n%s", out)
+	}
+}
