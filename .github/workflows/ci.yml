@@ -56,6 +56,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # The Makefile sets the test flags. With it in the key, changing
+          # them saves a new build cache instead of reusing one that lacks
+          # the coverage build.
+          cache-dependency-path: |
+            go.sum
+            Makefile
       - run: make test
       - name: report coverage
         run: |
