@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -31,6 +32,7 @@ import (
 	"github.com/rosskukulinski/tspages/internal/server"
 	"github.com/rosskukulinski/tspages/internal/store"
 	"github.com/rosskukulinski/tspages/internal/tsapi"
+	"tailscale.com/client/local"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -241,8 +243,52 @@ func deviceAPI(ctx context.Context, baseURL string) (*tsapi.Client, error) {
 
 func clientFlags(name string) (*flag.FlagSet, *string) {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
-	srv := fs.String("server", env("TSPAGES_SERVER", "https://pages"), "control plane URL (env TSPAGES_SERVER)")
+	srv := fs.String("server", env("TSPAGES_SERVER", "https://pages"),
+		"control plane URL; a bare hostname gets this machine's tailnet name appended (env TSPAGES_SERVER)")
 	return fs, srv
+}
+
+// magicDNSSuffix asks this machine's tailscaled for its tailnet's MagicDNS
+// suffix ("tailnet-name.ts.net").
+func magicDNSSuffix(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var lc local.Client
+	st, err := lc.StatusWithoutPeers(ctx)
+	if err != nil {
+		return "", err
+	}
+	if st.CurrentTailnet == nil || st.CurrentTailnet.MagicDNSSuffix == "" {
+		return "", errors.New("not logged in to a tailnet")
+	}
+	return st.CurrentTailnet.MagicDNSSuffix, nil
+}
+
+// serverURL completes a short control plane hostname, like the default
+// https://pages, to its MagicDNS name. tsnet's certificate only names the
+// full hostname, so https://pages always fails TLS verification even though
+// MagicDNS resolves it. URLs whose host has a dot, is an IP or is localhost
+// are used as given.
+func serverURL(ctx context.Context, raw string, suffix func(context.Context) (string, error)) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", fmt.Errorf("server must be a URL like https://pages.tailnet-name.ts.net (got %q)", raw)
+	}
+	host := u.Hostname()
+	if u.Scheme != "https" || strings.Contains(host, ".") || strings.Contains(host, ":") || host == "localhost" {
+		return raw, nil
+	}
+	sfx, err := suffix(ctx)
+	if err != nil {
+		return "", fmt.Errorf("server %s needs its full name (https://%s.tailnet-name.ts.net) for TLS, "+
+			"and the tailnet name couldn't be read from the local Tailscale (%v); set -server or TSPAGES_SERVER", raw, host, err)
+	}
+	full := host + "." + strings.TrimSuffix(sfx, ".")
+	if p := u.Port(); p != "" {
+		full += ":" + p
+	}
+	u.Host = full
+	return u.String(), nil
 }
 
 func deployCmd(ctx context.Context, args []string) error {
@@ -250,6 +296,10 @@ func deployCmd(ctx context.Context, args []string) error {
 	site := fs.String("site", "", "site name (default: directory name)")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
 	_ = fs.Parse(args)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: tspages deploy [-site name] <dir>")
 	}
@@ -268,7 +318,7 @@ func deployCmd(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	log.SetFlags(0)
-	res, err := client.Deploy(ctx, *srv, *site, dir, client.SourceFromEnv())
+	res, err := client.Deploy(ctx, base, *site, dir, client.SourceFromEnv())
 	if err != nil {
 		return err
 	}
@@ -290,7 +340,11 @@ func deployCmd(ctx context.Context, args []string) error {
 func listCmd(ctx context.Context, args []string) error {
 	fs, srv := clientFlags("list")
 	_ = fs.Parse(args)
-	sites, err := client.List(ctx, *srv)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
+	sites, err := client.List(ctx, base)
 	if err != nil {
 		return err
 	}
@@ -312,10 +366,14 @@ func listCmd(ctx context.Context, args []string) error {
 func deleteCmd(ctx context.Context, args []string) error {
 	fs, srv := clientFlags("delete")
 	_ = fs.Parse(args)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: tspages delete <site>")
 	}
-	if err := client.Delete(ctx, *srv, fs.Arg(0)); err != nil {
+	if err := client.Delete(ctx, base, fs.Arg(0)); err != nil {
 		return err
 	}
 	fmt.Println("deleted", fs.Arg(0))
@@ -325,10 +383,14 @@ func deleteCmd(ctx context.Context, args []string) error {
 func deploymentsCmd(ctx context.Context, args []string) error {
 	fs, srv := clientFlags("deployments")
 	_ = fs.Parse(args)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: tspages deployments <site>")
 	}
-	deps, err := client.Deployments(ctx, *srv, fs.Arg(0))
+	deps, err := client.Deployments(ctx, base, fs.Arg(0))
 	if err != nil {
 		return err
 	}
@@ -352,10 +414,14 @@ func deploymentsCmd(ctx context.Context, args []string) error {
 func rollbackCmd(ctx context.Context, args []string) error {
 	fs, srv := clientFlags("rollback")
 	_ = fs.Parse(args)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() < 1 || fs.NArg() > 2 {
 		return fmt.Errorf("usage: tspages rollback <site> [deployment]")
 	}
-	res, err := client.Rollback(ctx, *srv, fs.Arg(0), fs.Arg(1))
+	res, err := client.Rollback(ctx, base, fs.Arg(0), fs.Arg(1))
 	if err != nil {
 		return err
 	}
@@ -372,10 +438,14 @@ func rollbackCmd(ctx context.Context, args []string) error {
 func publishCmd(ctx context.Context, name string, args []string) error {
 	fs, srv := clientFlags(name)
 	_ = fs.Parse(args)
+	base, err := serverURL(ctx, *srv, magicDNSSuffix)
+	if err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: tspages %s <site>", name)
 	}
-	res, err := client.SetPublic(ctx, *srv, fs.Arg(0), name == "publish")
+	res, err := client.SetPublic(ctx, base, fs.Arg(0), name == "publish")
 	if err != nil {
 		return err
 	}

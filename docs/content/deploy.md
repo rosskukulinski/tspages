@@ -6,7 +6,7 @@ weight: 30
 # Deploy
 
 ```sh
-export TSPAGES_SERVER=https://pages.<tailnet>.ts.net
+export TSPAGES_SERVER=https://pages.<tailnet>.ts.net   # optional, see below
 
 tspages deploy ./examples/hello              # site name defaults to dir name
 tspages deploy -site docs ./dist
@@ -18,6 +18,13 @@ tspages rollback docs 20250102-150405.000-abc123   # or a specific retained depl
 tspages publish docs                         # serve docs on the public internet too (Funnel)
 tspages unpublish docs                       # back to tailnet-only
 ```
+
+`-server` (or `TSPAGES_SERVER`) defaults to `https://pages`. The control
+plane's certificate only names its full MagicDNS name, so the CLI completes a
+bare hostname like `pages` with the tailnet name of the Tailscale running on
+your machine (`https://pages.<tailnet>.ts.net`). Set the full URL yourself
+when that machine isn't on the same tailnet, when Tailscale isn't running
+locally (as in CI).
 
 The server keeps the last `-keep` deployments of each site (default 3).
 Rollback only moves the live pointer: it neither prunes nor creates a
