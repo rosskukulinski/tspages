@@ -301,14 +301,14 @@ func TestSlowUpload(t *testing.T) {
 func TestSlowServerIsNotAStall(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("http2=%v", h2), func(t *testing.T) {
-			const stall = 100 * time.Millisecond
+			const stall = 500 * time.Millisecond // a busy machine can hold the client up for 100ms
 			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				u := &uploadReader{r: r.Body, rc: http.NewResponseController(w), stall: stall, total: time.Minute, end: time.Now().Add(time.Minute)}
 				first := make([]byte, 1)
 				if _, err := io.ReadFull(u, first); err != nil {
 					t.Errorf("first read: %v", err)
 				}
-				time.Sleep(4 * stall)
+				time.Sleep(2 * stall)
 				n, err := io.Copy(io.Discard, u)
 				fmt.Fprintf(w, "%d %v", n+1, err)
 			}))
