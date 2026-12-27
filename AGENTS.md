@@ -12,12 +12,13 @@ Go binary.
    check that gates a merge.
    - `make lint`: gofmt, go vet, staticcheck, govulncheck, shellcheck
      (skipped locally if not installed; required in CI), check-secrets.
-   - `make test`: `go test -race -count=1 ./...`.
+   - `make test`: `go test -race -count=1 ./...`, with a cover profile in
+     `coverage.out` (gitignored).
 2. `internal/server/action_test.go` drives `scripts/action.sh` (the GitHub
    Action) against a stand-in control plane, and `scripts/scripts_test.go`
    drives `scripts/install.sh` against a stand-in releases page and checks
-   `scripts/brew-formula.sh`. Change their behaviour in the tests too, not
-   only in the scripts.
+   `scripts/brew-formula.sh` and `scripts/coverage-summary.sh`. Change their
+   behaviour in the tests too, not only in the scripts.
 3. Nothing in CI starts a real tsnet node. If you change node startup,
    shutdown, certs or `WhoIs` auth, or bump `tailscale.com`, say in the PR
    how you checked it on a real tailnet (`make run`, deploy a site).
@@ -29,6 +30,25 @@ Go binary.
 
 Lint tools are pinned in `tools/go.mod`, a separate module, so they never
 change what tspages builds against.
+
+### Coverage
+
+CI's `test` job writes total and per-package coverage to its job summary and
+uploads `coverage.out` and `coverage.txt` (per function) as the `coverage`
+artifact, kept for 30 days. There is no minimum: lower coverage never fails
+CI. To compare a PR with the latest `main` run:
+
+```sh
+run() { gh run list --workflow ci.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId' --branch "$1"; }
+dir=$(mktemp -d)
+gh run download "$(run main)" -n coverage -D "$dir/main"
+gh run download "$(run <pr-branch>)" -n coverage -D "$dir/pr"
+for r in main pr; do sh scripts/coverage-summary.sh "$dir/$r/coverage.out" >"$dir/$r.md"; done
+diff "$dir/main.md" "$dir/pr.md"
+```
+
+A package's figure counts only its own tests, so `internal/client` shows 0%
+although other packages' tests run part of it.
 
 ## Layout
 

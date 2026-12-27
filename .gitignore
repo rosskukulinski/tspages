@@ -2,6 +2,8 @@
 /data/
 .env
 /dist/
+/coverage.out
+/coverage.txt
 /docs/public/
 /docs/resources/
 /docs/.hugo_build.lock

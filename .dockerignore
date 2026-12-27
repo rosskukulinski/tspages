@@ -7,5 +7,7 @@
 data
 bin
 dist
+coverage.out
+coverage.txt
 docs/public
 docs/resources

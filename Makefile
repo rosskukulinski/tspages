@@ -15,8 +15,9 @@ build:
 	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/tspages ./cmd/tspages
 
 ## test: unit and integration tests with the race detector, never cached.
+## Writes a cover profile to coverage.out.
 test:
-	$(GO) test -race -count=1 ./...
+	$(GO) test -race -count=1 -coverprofile=coverage.out ./...
 
 ## lint: gofmt, go vet, staticcheck, govulncheck, shellcheck, check-secrets.
 lint: vet staticcheck vulncheck shellcheck check-secrets
@@ -81,4 +82,4 @@ docker:
 	docker build -t tspages:latest .
 
 clean:
-	rm -rf bin dist docs/public docs/resources
+	rm -rf bin dist docs/public docs/resources coverage.out coverage.txt
