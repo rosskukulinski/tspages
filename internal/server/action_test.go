@@ -116,7 +116,7 @@ func TestActionScript(t *testing.T) {
 
 	// A site managed by sites.yaml: deploy and delete fail with the reason.
 	// The server refuses before reading the upload, so with a site too big for
-	// the pipe and socket buffers tar dies of SIGPIPE; the reason must still show.
+	// the socket buffers curl can't send it all; the reason must still show.
 	big := t.TempDir()
 	os.WriteFile(filepath.Join(big, "index.html"), []byte("hi"), 0o644)
 	data := make([]byte, 2<<20) // random, so gzip can't shrink it
@@ -178,15 +178,27 @@ func TestActionScript(t *testing.T) {
 		t.Fatalf("sites after second delete: %v", sites)
 	}
 
-	// tar can't read a file: the action fails even though the server accepted
-	// what did arrive. Root reads everything, so it can't exercise this.
+	// tar can't read a file: the action fails and publishes nothing, neither a
+	// new site nor a new deployment of a live one. Root reads everything, so it
+	// can't exercise this.
 	if os.Getuid() != 0 {
 		partial := t.TempDir()
 		os.WriteFile(filepath.Join(partial, "index.html"), []byte("hi"), 0o644)
 		os.WriteFile(filepath.Join(partial, "secret.txt"), []byte("x"), 0o000)
-		_, out, err := exec1("push", "deploy", "partial", partial)
-		if err == nil || !strings.Contains(string(out), "packing or uploading "+partial+" failed") {
-			t.Fatalf("action.sh deploy with an unreadable file: err=%v\n%s", err, out)
+		for _, name := range []string{"partial", "my-docs-site"} {
+			kv, out, err := exec1("push", "deploy", name, partial)
+			if err == nil || !strings.Contains(string(out), "packing "+partial+" failed") {
+				t.Fatalf("action.sh deploy to %s with an unreadable file: err=%v\n%s", name, err, out)
+			}
+			if kv["deployment"] != "" || kv["page_url"] != "" {
+				t.Fatalf("outputs of a failed deploy to %s = %v", name, kv)
+			}
+		}
+		if sites, _ = st.Sites(); len(sites) != 1 || sites[0].Name != "my-docs-site" {
+			t.Fatalf("sites after failed deploys: %v", sites)
+		}
+		if now, _ := st.Current("my-docs-site"); now != cur {
+			t.Fatalf("live deployment changed from %s to %s", cur, now)
 		}
 	}
 }

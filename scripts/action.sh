@@ -48,7 +48,8 @@ curl -sS -o /dev/null --max-time 10 --retry 10 --retry-delay 3 --retry-all-error
   "$server/api/sites" || die "cannot reach $server: is this runner on the tailnet?"
 
 resp="$(mktemp)"
-trap 'rm -f "$resp"' EXIT
+archive="$(mktemp)"
+trap 'rm -f "$resp" "$archive"' EXIT
 api_error() { jq -r '.error // empty' "$resp" 2>/dev/null || true; }
 
 # --- GitHub deployments ------------------------------------------------------
@@ -88,19 +89,22 @@ deploy)
   [[ -f $INPUT_PATH/index.html ]] || die "'$INPUT_PATH/index.html' not found; path must be the built site root"
 
   echo "Deploying $INPUT_PATH to $site via $server"
-  # A server that refuses the deploy stops reading, which kills tar with
-  # SIGPIPE. Don't let that end the script before the reason is printed.
+  # Pack to a file first. tar skips a file it can't read and still writes a
+  # valid archive, so piping it to curl would publish the site without it.
+  tar -C "$INPUT_PATH" --exclude=.git -czf "$archive" . || die "packing $INPUT_PATH failed (exit $?)"
+
+  # A server that refuses the deploy stops reading, which can fail curl.
+  # Don't let that end the script before the reason is printed.
   rc=0
-  code="$(tar -C "$INPUT_PATH" --exclude=.git -czf - . |
-    curl -sS -o "$resp" -w '%{http_code}' -X POST -T - \
-      -H 'Content-Type: application/gzip' \
-      -H "X-Tspages-Source-Url: $repo_url" \
-      -H "X-Tspages-Commit: $commit" \
-      -H "X-Tspages-Ref: $ref" \
-      -H "X-Tspages-Run-Url: $run_url" \
-      "$server/api/sites/$site/deploy")" || rc=$?
+  code="$(curl -sS -o "$resp" -w '%{http_code}' -X POST -T "$archive" \
+    -H 'Content-Type: application/gzip' \
+    -H "X-Tspages-Source-Url: $repo_url" \
+    -H "X-Tspages-Commit: $commit" \
+    -H "X-Tspages-Ref: $ref" \
+    -H "X-Tspages-Run-Url: $run_url" \
+    "$server/api/sites/$site/deploy")" || rc=$?
   [[ $code == 2* ]] || die "deploy failed (HTTP $code): $(api_error)"
-  [[ $rc == 0 ]] || die "packing or uploading $INPUT_PATH failed (exit $rc)"
+  [[ $rc == 0 ]] || die "uploading $INPUT_PATH failed (exit $rc)"
 
   url="$(jq -r '.url // empty' "$resp")"
   deployment="$(jq -r '.deployment' "$resp")"
