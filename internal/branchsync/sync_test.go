@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +32,7 @@ type fakeGitHub struct {
 	notMod    int
 	tarGET    int
 	auth      []string
+	send      func(w http.ResponseWriter, r *http.Request, tarball []byte) // default: all at once
 }
 
 func (f *fakeGitHub) set(sha string, files map[string]string) {
@@ -55,7 +58,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"name":"gh-pages","commit":{"sha":%q,"html_url":"https://github.com/o/r/commit/%s"}}`, f.sha, f.sha)
 	case r.URL.Path == "/repos/o/r/tarball/"+f.sha:
 		f.tarGET++
-		w.Write(githubTarball(f.t, "o-r-"+f.sha[:7], f.files))
+		tarball := githubTarball(f.t, "o-r-"+f.sha[:7], f.files)
+		if f.send != nil {
+			f.send(w, r, tarball)
+			return
+		}
+		w.Write(tarball)
 	default:
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	}
@@ -458,5 +466,109 @@ func TestSiteLimitRefusedBeforeDownload(t *testing.T) {
 	}
 	if err := w.poll(context.Background()); err != nil || len(*deployed) != 1 {
 		t.Fatalf("poll after a delete = %v, deployed %v", err, *deployed)
+	}
+}
+
+// A download that stops arriving fails after the stall timeout, gives its
+// slot to a deploy that is waiting, and is retried on the next poll.
+func TestStalledDownloadFreesSlot(t *testing.T) {
+	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	s.Stall = 300 * time.Millisecond
+	gh.set(sha1, map[string]string{"index.html": "v1"})
+	gh.send = func(w http.ResponseWriter, r *http.Request, tarball []byte) {
+		w.Write(tarball[:len(tarball)/2])
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+
+	// Leave one slot, for the download that stalls.
+	for range 3 {
+		release, err := s.Store.Admit(t.Context(), "docs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+
+	w := &watcher{s: s, site: s.Sites[0]}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	err := w.poll(ctx)
+	if !errors.Is(err, errStalled) || !strings.Contains(err.Error(), "download stalled: received nothing for 300ms") {
+		t.Fatalf("poll = %v, want a stalled download", err)
+	}
+	if deps, err := s.Store.Deployments("docs"); err == nil && len(deps) > 0 {
+		t.Errorf("stalled download went live: %v", deps)
+	}
+	release, err := s.Store.Admit(ctx, "docs")
+	if err != nil {
+		t.Fatalf("stalled download kept its slot: %v", err)
+	}
+	release()
+
+	gh.mu.Lock()
+	gh.send = nil
+	gh.mu.Unlock()
+	if err := w.poll(ctx); err != nil || len(*deployed) != 1 {
+		t.Fatalf("next poll = %v, deployed %v", err, *deployed)
+	}
+}
+
+// The stall timeout restarts as bytes arrive.
+func TestSlowDownload(t *testing.T) {
+	gh, s, _ := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	s.Stall = 500 * time.Millisecond
+	gh.set(sha1, map[string]string{"index.html": "v1"})
+	// About 1.2s in all, more than twice the stall timeout.
+	gh.send = func(w http.ResponseWriter, _ *http.Request, tarball []byte) {
+		for chunk := range slices.Chunk(tarball, len(tarball)/12+1) {
+			time.Sleep(100 * time.Millisecond)
+			w.Write(chunk)
+			w.(http.Flusher).Flush()
+		}
+	}
+	start := time.Now()
+	if err := (&watcher{s: s, site: s.Sites[0]}).poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 2*s.Stall {
+		t.Fatalf("download took %v, too short to test the stall timeout", d)
+	}
+	if got := readLive(t, s.Store, "docs", "index.html"); got != "v1" {
+		t.Fatalf("index.html = %q", got)
+	}
+}
+
+// Time spent between reads, such as writing files, isn't a stall.
+func TestSlowStoreIsNotAStall(t *testing.T) {
+	const stall, size = 200 * time.Millisecond, 16 << 20 // more than the sockets buffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(make([]byte, size))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	r := &stallReader{r: resp.Body, stall: stall, ctx: ctx, cancel: cancel}
+	if _, err := io.ReadFull(r, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * stall)
+	if n, err := io.Copy(io.Discard, r); err != nil || n != size-1 {
+		t.Fatalf("read %d bytes after a pause, %v; want %d", n, err, size-1)
+	}
+}
+
+func TestDefaultStall(t *testing.T) {
+	if got := (&watcher{s: &Syncer{}}).stall(); got != time.Minute {
+		t.Fatalf("default stall timeout = %v, want 1m", got)
 	}
 }
