@@ -452,6 +452,22 @@ func TestRunShutdownDuringStartup(t *testing.T) {
 	}
 }
 
+// A start asked for after the context is cancelled, but before Run has set
+// s.closed, is refused.
+func TestEnsureSiteRefusedOnceContextDone(t *testing.T) {
+	f := newFakeStarter()
+	s := newTestServer(t, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	s.ctx = ctx
+	cancel()
+	if _, err := s.ensureSite("late"); !errors.Is(err, errShuttingDown) {
+		t.Fatalf("ensureSite after cancel: %v", err)
+	}
+	if n := f.callCount("p-late"); n != 0 {
+		t.Fatalf("started a node after shutdown began (%d starts)", n)
+	}
+}
+
 // The branch-sync poller stops before any node is closed, and a deploy it
 // reports during shutdown doesn't start a node.
 func TestRunShutdownStopsBranchSyncFirst(t *testing.T) {
