@@ -42,5 +42,10 @@ Two limits protect the whole server, whoever deploys (branch sync included):
   gives up after 10 minutes, waiting included. The GitHub Action has no
   limit of its own: it waits until the step's or job's `timeout-minutes`.
 
+Once a deploy has its turn, its upload has 15 minutes to finish. An upload
+that sends nothing for 60 seconds fails sooner with `upload stalled`, so a CI
+runner that vanished doesn't hold up other deploys. Nothing goes live; run
+the deploy again.
+
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.

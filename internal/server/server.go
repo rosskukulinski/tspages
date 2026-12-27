@@ -87,10 +87,13 @@ type Server struct {
 	closeFunnel  func(*node, net.Listener) error
 
 	// Read deadlines the control plane sets on each request (bodyTimeout)
-	// and on an authorized deploy upload (deployTimeout). Fields so tests
-	// can shorten them; New sets controlBodyTimeout and deployBodyTimeout.
+	// and on an authorized deploy upload: deployTimeout for all of it,
+	// stallTimeout for each wait for more of it. Fields so tests can shorten
+	// them; New sets controlBodyTimeout, deployBodyTimeout and
+	// deployStallTimeout.
 	bodyTimeout   time.Duration
 	deployTimeout time.Duration
+	stallTimeout  time.Duration
 }
 
 // pending is a site node that is starting. Callers of ensureSite for the
@@ -140,6 +143,7 @@ func New(cfg Config) *Server {
 		closeFunnel:   tsnetCloseFunnel,
 		bodyTimeout:   controlBodyTimeout,
 		deployTimeout: deployBodyTimeout,
+		stallTimeout:  deployStallTimeout,
 	}
 	s.startNode = s.startTSNode
 	return s
@@ -295,8 +299,10 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 //     deadline of controlBodyTimeout instead, and handleDeploy extends it
 //     to deployBodyTimeout once the caller is authorized and the deploy
 //     has its turn (see storeDeploy). That is longer than the CLI's
-//     10-minute limit, so a deploy the CLI still waits for is never cut
-//     off by the server.
+//     10-minute limit, so an upload that keeps moving is never cut off by
+//     the server while the CLI still waits for it.
+//   - An upload that sends nothing for deployStallTimeout fails sooner, so a
+//     client that vanished doesn't keep its deploy slot (see uploadReader).
 const (
 	readHeaderTimeout    = 10 * time.Second
 	idleTimeout          = 2 * time.Minute
@@ -304,6 +310,7 @@ const (
 	redirectWriteTimeout = 30 * time.Second
 	controlBodyTimeout   = 30 * time.Second
 	deployBodyTimeout    = 15 * time.Minute
+	deployStallTimeout   = time.Minute
 )
 
 // serverTimeouts are the http.Server timeouts newHTTPServer sets. Zero
@@ -694,7 +701,48 @@ func (s *Server) storeDeploy(w http.ResponseWriter, r *http.Request, name string
 	}
 	defer release()
 	setReadDeadline(w, s.deployTimeout) // uploads can take minutes
-	return s.cfg.Store.Deploy(name, http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload), meta)
+	return s.cfg.Store.Deploy(name, &uploadReader{
+		r:     http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload),
+		rc:    http.NewResponseController(w),
+		stall: s.stallTimeout,
+		total: s.deployTimeout,
+		end:   time.Now().Add(s.deployTimeout),
+	}, meta)
+}
+
+// uploadReader reads a request body that has until end to arrive, and fails
+// a Read that gets nothing for stall. Only time spent waiting for the client
+// counts as a stall: between Reads the deadline is end, because on HTTP/2 a
+// deadline that passes while the server is busy (a slow disk, say) fails the
+// body for good.
+type uploadReader struct {
+	r            io.Reader
+	rc           *http.ResponseController
+	stall, total time.Duration
+	end          time.Time // total after the upload began
+}
+
+func (u *uploadReader) Read(p []byte) (int, error) {
+	stallEnd := time.Now().Add(u.stall)
+	if stallEnd.Before(u.end) {
+		_ = u.rc.SetReadDeadline(stallEnd)
+	}
+	n, err := u.r.Read(p)
+	// Not errors.Is(err, os.ErrDeadlineExceeded): tsnet's connections return
+	// a timeout error of their own.
+	var ne net.Error
+	switch {
+	case errors.As(err, &ne) && ne.Timeout():
+		// The passed deadline stays, so net/http doesn't wait for the rest
+		// of the body before it sends the response.
+		if stallEnd.Before(u.end) {
+			return n, fmt.Errorf("upload stalled: received nothing for %v: %w", u.stall, err)
+		}
+		return n, fmt.Errorf("upload took longer than %v: %w", u.total, err)
+	case err == nil || err == io.EOF:
+		_ = u.rc.SetReadDeadline(u.end)
+	}
+	return n, err
 }
 
 func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request) {
