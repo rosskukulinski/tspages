@@ -684,3 +684,5 @@ func substitute(tmpl string, vals map[string]string) string {
 		return (&url.URL{Path: v}).EscapedPath()
 	})
 }
+
+// Timing probe for #84; not for merging.

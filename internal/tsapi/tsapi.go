@@ -147,3 +147,5 @@ func (c *Client) do(req *http.Request, op string) ([]byte, error) {
 	}
 	return body, nil
 }
+
+// Timing probe for #84; not for merging.

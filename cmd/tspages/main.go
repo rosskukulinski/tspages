@@ -386,3 +386,5 @@ func publishCmd(ctx context.Context, name string, args []string) error {
 	}
 	return nil
 }
+
+// Timing probe for #84; not for merging.

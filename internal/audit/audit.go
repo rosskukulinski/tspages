@@ -149,3 +149,5 @@ func (l *Log) ReadFunc(keep func(Entry) bool, limit int) (entries []Entry, trunc
 	add(rest)
 	return out, false, nil
 }
+
+// Timing probe for #84; not for merging.

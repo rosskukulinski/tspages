@@ -79,3 +79,5 @@ func (s *Server) shareControlACMEAccount(hostname string) {
 		log.Printf("[%s] using the control node's ACME account", hostname)
 	}
 }
+
+// Timing probe for #84; not for merging.

@@ -121,3 +121,5 @@ func validBranch(b string) bool {
 	}
 	return true
 }
+
+// Timing probe for #84; not for merging.

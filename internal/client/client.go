@@ -195,3 +195,5 @@ func do(req *http.Request, out any) error {
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
+
+// Timing probe for #84; not for merging.

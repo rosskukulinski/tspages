@@ -74,3 +74,5 @@ func Write(w io.Writer, dir string) error {
 	}
 	return gz.Close()
 }
+
+// Timing probe for #84; not for merging.

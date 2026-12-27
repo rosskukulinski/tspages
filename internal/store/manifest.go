@@ -218,3 +218,5 @@ func writeFile(target, gzTarget string, r io.Reader, size int64) (FileEntry, err
 	}
 	return e, nil
 }
+
+// Timing probe for #84; not for merging.
