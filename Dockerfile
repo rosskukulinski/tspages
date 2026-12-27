@@ -4,9 +4,13 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df0
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+# Compile the heavy dependencies in their own layer, so a source change
+# doesn't recompile them. Same settings as the final build, or Go can't reuse
+# the results. A package missing here only makes the build slower.
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath tailscale.com/tsnet go.yaml.in/yaml/v3
 COPY . .
 ARG VERSION=dev
-ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tspages ./cmd/tspages
 
 # Runs as root so bind-mounted data dirs (e.g. on Synology) are writable.

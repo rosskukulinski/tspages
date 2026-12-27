@@ -68,6 +68,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           build-args: VERSION=ci
+          # The Dockerfile compiles the dependencies in their own layer. Only
+          # main writes the cache; PRs read main's. release.yml doesn't use it.
+          cache-from: type=gha
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
   docs:
     runs-on: ubuntu-24.04
