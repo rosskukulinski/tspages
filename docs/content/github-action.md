@@ -43,6 +43,9 @@ jobs:
 
 Outputs: `page_url`, `site`, `deployment`. Each run also writes a job summary.
 
+The action packs the site into a temporary file on the runner before it uploads
+anything. If a file can't be read, the run fails and nothing is published.
+
 **PR previews.** [`examples/workflows/tspages.yml`](https://github.com/rosskukulinski/tspages/blob/main/examples/workflows/tspages.yml)
 is a complete workflow: pushes to `main` deploy the site, every PR gets
 `https://<repo>-pr-<n>.<tailnet>.ts.net` with a "View deployment" link on the
