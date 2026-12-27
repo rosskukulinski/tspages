@@ -34,6 +34,7 @@ type Syncer struct {
 	Interval time.Duration // poll interval; default 60s
 	MaxBytes int64         // max compressed tarball size; default 512 MiB
 	Client   *http.Client  // default http.DefaultClient with a timeout
+	Stall    time.Duration // longest wait for more of a tarball; default 60s
 
 	// Deployed is called after a site is deployed, e.g. to start its node
 	// and record the deploy in the audit log.
@@ -224,6 +225,13 @@ func (w *watcher) maxBytes() int64 {
 	return w.s.MaxBytes
 }
 
+func (w *watcher) stall() time.Duration {
+	if w.s.Stall <= 0 {
+		return 60 * time.Second
+	}
+	return w.s.Stall
+}
+
 // deploy downloads the commit tarball, rewrites it to the site root and
 // streams it into the store.
 func (w *watcher) deploy(ctx context.Context, sha string, meta *store.Meta) (string, error) {
@@ -233,6 +241,8 @@ func (w *watcher) deploy(ctx context.Context, sha string, meta *store.Meta) (str
 		return "", err
 	}
 	defer release()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	req, err := w.request(ctx, w.repoURL()+"/tarball/"+sha)
 	if err != nil {
 		return "", err
@@ -245,7 +255,10 @@ func (w *watcher) deploy(ctx context.Context, sha string, meta *store.Meta) (str
 	if resp.StatusCode != http.StatusOK {
 		return "", apiError("tarball", resp)
 	}
-	body := &limitReader{r: resp.Body, n: w.maxBytes()}
+	body := &limitReader{
+		r: &stallReader{r: resp.Body, stall: w.stall(), ctx: ctx, cancel: cancel},
+		n: w.maxBytes(),
+	}
 
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
@@ -332,6 +345,29 @@ func rewrite(w io.Writer, r io.Reader, sub string) error {
 		return err
 	}
 	return gzw.Close()
+}
+
+var errStalled = errors.New("download stalled")
+
+// stallReader reads a response body and cancels its request when a Read gets
+// nothing for stall, so a download that stopped doesn't keep its deploy slot.
+// The timer runs only during a Read: time the store takes to write files
+// between Reads isn't a stall.
+type stallReader struct {
+	r      io.Reader
+	stall  time.Duration
+	ctx    context.Context // the request's
+	cancel context.CancelCauseFunc
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	t := time.AfterFunc(s.stall, func() { s.cancel(errStalled) })
+	n, err := s.r.Read(p)
+	t.Stop()
+	if err != nil && err != io.EOF && errors.Is(context.Cause(s.ctx), errStalled) {
+		err = fmt.Errorf("%w: received nothing for %v", errStalled, s.stall)
+	}
+	return n, err
 }
 
 // limitReader fails, rather than truncating, past n bytes.
