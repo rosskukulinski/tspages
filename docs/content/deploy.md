@@ -48,8 +48,9 @@ runner that vanished doesn't hold up other deploys. Nothing goes live; run
 the deploy again.
 
 The same 60-second limit covers [branch sync](branch-deploys.md): a download
-from GitHub that stops arriving fails with `download stalled` in the server's
-log, and the next poll tries again. The whole download has 10 minutes.
+that GitHub doesn't start to answer, or that stops arriving, fails with
+`download stalled` in the server's log, and the next poll tries again. The
+whole download has 10 minutes.
 
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.

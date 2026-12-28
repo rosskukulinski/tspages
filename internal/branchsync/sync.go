@@ -34,7 +34,7 @@ type Syncer struct {
 	Interval time.Duration // poll interval; default 60s
 	MaxBytes int64         // max compressed tarball size; default 512 MiB
 	Client   *http.Client  // default http.DefaultClient with a timeout
-	Stall    time.Duration // longest wait for more of a tarball; default 60s
+	Stall    time.Duration // longest wait for a tarball response or more of it; default 60s
 
 	// Deployed is called after a site is deployed, e.g. to start its node
 	// and record the deploy in the audit log.
@@ -209,7 +209,7 @@ func (w *watcher) head(ctx context.Context) (*branchResponse, string, error) {
 	case http.StatusNotModified:
 		return nil, "", nil
 	default:
-		return nil, "", apiError("branch", resp)
+		return nil, "", apiError("branch", resp, resp.Body)
 	}
 	var br branchResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&br); err != nil {
@@ -247,18 +247,20 @@ func (w *watcher) deploy(ctx context.Context, sha string, meta *store.Meta) (str
 	if err != nil {
 		return "", err
 	}
+	// The stall timeout covers the wait for response headers, redirects included.
+	stall := w.stall()
+	t := time.AfterFunc(stall, func() { cancel(errStalled) })
 	resp, err := w.client().Do(req)
+	t.Stop()
 	if err != nil {
-		return "", err
+		return "", stallError(ctx, err, stall)
 	}
 	defer resp.Body.Close()
+	sr := &stallReader{r: resp.Body, stall: stall, ctx: ctx, cancel: cancel}
 	if resp.StatusCode != http.StatusOK {
-		return "", apiError("tarball", resp)
+		return "", apiError("tarball", resp, sr)
 	}
-	body := &limitReader{
-		r: &stallReader{r: resp.Body, stall: w.stall(), ctx: ctx, cancel: cancel},
-		n: w.maxBytes(),
-	}
+	body := &limitReader{r: sr, n: w.maxBytes()}
 
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
@@ -349,6 +351,15 @@ func rewrite(w io.Writer, r io.Reader, sub string) error {
 
 var errStalled = errors.New("download stalled")
 
+// stallError returns err, or an errStalled error if err came from the stall
+// timeout cancelling the request that ctx belongs to.
+func stallError(ctx context.Context, err error, stall time.Duration) error {
+	if errors.Is(context.Cause(ctx), errStalled) {
+		return fmt.Errorf("%w: received nothing for %v", errStalled, stall)
+	}
+	return err
+}
+
 // stallReader reads a response body and cancels its request when a Read gets
 // nothing for stall, so a download that stopped doesn't keep its deploy slot.
 // The timer runs only during a Read: time the store takes to write files
@@ -364,8 +375,8 @@ func (s *stallReader) Read(p []byte) (int, error) {
 	t := time.AfterFunc(s.stall, func() { s.cancel(errStalled) })
 	n, err := s.r.Read(p)
 	t.Stop()
-	if err != nil && err != io.EOF && errors.Is(context.Cause(s.ctx), errStalled) {
-		err = fmt.Errorf("%w: received nothing for %v", errStalled, s.stall)
+	if err != nil && err != io.EOF {
+		err = stallError(s.ctx, err, s.stall)
 	}
 	return n, err
 }
@@ -391,11 +402,13 @@ func (l *limitReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func apiError(what string, resp *http.Response) error {
+// apiError describes a failed response, with GitHub's message if r, which
+// reads the response body, has one.
+func apiError(what string, resp *http.Response, r io.Reader) error {
 	var body struct {
 		Message string `json:"message"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
+	_ = json.NewDecoder(io.LimitReader(r, 64<<10)).Decode(&body)
 	msg := resp.Status
 	if body.Message != "" {
 		msg += ": " + body.Message
