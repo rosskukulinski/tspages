@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	go.yaml.in/yaml/v3 v3.0.6
-	tailscale.com v1.106.7
+	tailscale.com v1.106.8
 )
 
 require (
