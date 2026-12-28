@@ -469,48 +469,72 @@ func TestSiteLimitRefusedBeforeDownload(t *testing.T) {
 	}
 }
 
-// A download that stops arriving fails after the stall timeout, gives its
-// slot to a deploy that is waiting, and is retried on the next poll.
+// A download that stops arriving, or that GitHub never answers, fails after
+// the stall timeout, gives its slot to a deploy that is waiting, and is
+// retried on the next poll.
 func TestStalledDownloadFreesSlot(t *testing.T) {
-	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
-	s.Stall = 300 * time.Millisecond
-	gh.set(sha1, map[string]string{"index.html": "v1"})
-	gh.send = func(w http.ResponseWriter, r *http.Request, tarball []byte) {
-		w.Write(tarball[:len(tarball)/2])
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}
+	const stalled = "download stalled: received nothing for 300ms"
+	for _, tc := range []struct {
+		name string
+		send func(w http.ResponseWriter, tarball []byte) // before the server goes quiet
+		want string
+	}{
+		{"no response headers", func(http.ResponseWriter, []byte) {}, stalled},
+		{"half a tarball", func(w http.ResponseWriter, tarball []byte) {
+			w.Write(tarball[:len(tarball)/2])
+			w.(http.Flusher).Flush()
+		}, stalled},
+		// The status says more than the stall does.
+		{"half an error body", func(w http.ResponseWriter, _ []byte) {
+			w.WriteHeader(http.StatusBadGateway)
+			io.WriteString(w, `{"message":`)
+			w.(http.Flusher).Flush()
+		}, "GitHub tarball: 502 Bad Gateway"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+			s.Stall = 300 * time.Millisecond
+			gh.set(sha1, map[string]string{"index.html": "v1"})
+			gh.send = func(w http.ResponseWriter, r *http.Request, tarball []byte) {
+				tc.send(w, tarball)
+				<-r.Context().Done()
+			}
 
-	// Leave one slot, for the download that stalls.
-	for range 3 {
-		release, err := s.Store.Admit(t.Context(), "docs")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer release()
-	}
+			// Leave one slot, for the download that stalls.
+			for range 3 {
+				release, err := s.Store.Admit(t.Context(), "docs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
 
-	w := &watcher{s: s, site: s.Sites[0]}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	err := w.poll(ctx)
-	if !errors.Is(err, errStalled) || !strings.Contains(err.Error(), "download stalled: received nothing for 300ms") {
-		t.Fatalf("poll = %v, want a stalled download", err)
-	}
-	if deps, err := s.Store.Deployments("docs"); err == nil && len(deps) > 0 {
-		t.Errorf("stalled download went live: %v", deps)
-	}
-	release, err := s.Store.Admit(ctx, "docs")
-	if err != nil {
-		t.Fatalf("stalled download kept its slot: %v", err)
-	}
-	release()
+			w := &watcher{s: s, site: s.Sites[0]}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := w.poll(ctx)
+			if ctx.Err() != nil {
+				t.Fatalf("poll = %v, only once the test's own limit ended it", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("poll = %v, want %q", err, tc.want)
+			}
+			if deps, err := s.Store.Deployments("docs"); err == nil && len(deps) > 0 {
+				t.Errorf("stalled download went live: %v", deps)
+			}
+			release, err := s.Store.Admit(ctx, "docs")
+			if err != nil {
+				t.Fatalf("stalled download kept its slot: %v", err)
+			}
+			release()
 
-	gh.mu.Lock()
-	gh.send = nil
-	gh.mu.Unlock()
-	if err := w.poll(ctx); err != nil || len(*deployed) != 1 {
-		t.Fatalf("next poll = %v, deployed %v", err, *deployed)
+			gh.mu.Lock()
+			gh.send = nil
+			gh.mu.Unlock()
+			if err := w.poll(ctx); err != nil || len(*deployed) != 1 {
+				t.Fatalf("next poll = %v, deployed %v", err, *deployed)
+			}
+		})
 	}
 }
 
